@@ -71,21 +71,9 @@ class CuscoiUdfpsHandler : public UdfpsHandler {
     void init(fingerprint_device_t* device) override {
         // init is a one-time lifecycle operation, before any callbacks.
         mDevice = device;
-        const auto vendor = android::base::GetProperty("persist.vendor.hardware.fingerprint", "");
-        mIsGoodix = vendor == "goodix";
-        mIsJiiov = vendor == "jiiov" || vendor == "anc";
-        LOG(INFO) << "Initializing cuscoi UDFPS, vendor=" << vendor;
-
-        if (mIsJiiov) {
-            mAncHandle = dlopen("anc.hal.so", RTLD_NOW | RTLD_LOCAL);
-            if (mAncHandle == nullptr) {
-                LOG(ERROR) << "dlopen(anc.hal.so): " << dlerror();
-            } else {
-                mAncExecute = reinterpret_cast<AncExecute>(dlsym(mAncHandle, "AncExcuteCommand"));
-                if (mAncExecute == nullptr) {
-                    LOG(ERROR) << "dlsym(AncExcuteCommand): " << dlerror();
-                }
-            }
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            detectVendorLocked();
         }
 
         mWakeFd.reset(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK));
@@ -101,6 +89,7 @@ class CuscoiUdfpsHandler : public UdfpsHandler {
         if (mStopping.load() || mWakeFd.get() < 0 || mFingerDown) return;
 
         LOG(INFO) << "Finger down: x=" << x << " y=" << y;
+        if (!mIsGoodix && !mIsJiiov) detectVendorLocked();
         if (!setHbmLocked(true)) return;
 
         // Preserve the supplied panel-settling delay. It is not a display
@@ -139,6 +128,33 @@ class CuscoiUdfpsHandler : public UdfpsHandler {
 
   private:
     using AncExecute = int (*)(void*, int32_t, const uint8_t*, uint32_t, uint8_t**, uint32_t*);
+
+    // init.oem.fingerprint2.sh sets vendor.hw.fps.ident before it starts this HAL, but
+    // persist.vendor.hardware.fingerprint only about a second later, once /dev/goodix_fp shows
+    // up. Reading only the persist one at init left the vendor empty on the first boot after a
+    // clean flash, so no vendor finger-down command was sent and enrollment timed out until
+    // the next reboot. Check both, and again at finger down while still unknown.
+    void detectVendorLocked() {
+        auto vendor = android::base::GetProperty("vendor.hw.fps.ident", "");
+        if (vendor.empty() || vendor == "none") {
+            vendor = android::base::GetProperty("persist.vendor.hardware.fingerprint", "");
+        }
+        mIsGoodix = vendor == "goodix";
+        mIsJiiov = vendor == "jiiov" || vendor == "anc";
+        LOG(INFO) << "cuscoi UDFPS vendor=" << (vendor.empty() ? "unknown" : vendor);
+
+        if (mIsJiiov && mAncHandle == nullptr) {
+            mAncHandle = dlopen("anc.hal.so", RTLD_NOW | RTLD_LOCAL);
+            if (mAncHandle == nullptr) {
+                LOG(ERROR) << "dlopen(anc.hal.so): " << dlerror();
+            } else {
+                mAncExecute = reinterpret_cast<AncExecute>(dlsym(mAncHandle, "AncExcuteCommand"));
+                if (mAncExecute == nullptr) {
+                    LOG(ERROR) << "dlsym(AncExcuteCommand): " << dlerror();
+                }
+            }
+        }
+    }
 
     bool setHbmLocked(bool enable) {
         if (mHbmActive == enable) return true;
