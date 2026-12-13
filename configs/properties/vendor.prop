@@ -29,6 +29,6 @@ ro.vendor.sensors.motorola.single_tap=true
 ro.vendor.sensors.motorola.udfps=true
 
 # Fingerprint
-persist.vendor.fingerprint.type=udfps
+persist.vendor.fingerprint.type=udfps_optical
 persist.vendor.fingerprint.sensor_modules=goodix
 persist.vendor.fingerprint.sensor_location=538|2150|90
